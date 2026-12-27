@@ -1,78 +1,84 @@
-// Field Attendance backend — Google Apps Script bound to a Google Sheet.
-// Script Properties required: ADMIN_USER, ADMIN_PASS, SELFIE_FOLDER_ID (folder ID or full folder link).
-// Deploy: Deploy > New deployment > Web app (Execute as: Me, Who has access: Anyone).
+// Housed attendance. Apps Script bound to a Google Sheet. Adapted from vangavamshi8500/field-attendance-gps-selfie (MIT).
+// Run setup() once from the editor, fill Roster and Sites, then Deploy > Web app (Execute as: Me, Who has access: Anyone).
+// A problem with place or day code is recorded and flagged, never refused. Nothing here decides pay.
 const TZ = 'Asia/Kolkata';
-const HEAD = ['Date','Code','Name','DCCB','District','Mode','Place','In','Out','InLat','InLng','OutLat','OutLng','Selfie'];
-const P = k => {
-  let v = PropertiesService.getScriptProperties().getProperty(k);
-  if (k === 'SELFIE_FOLDER_ID' && v) v = v.trim().replace(/.*\/folders\//, '').split(/[?/]/)[0]; // accept ID or full link
-  return v;
+const TABS = {
+  Roster: ['Code', 'Name', 'Device', 'Active'],   // Code: 8 random characters given to one person. Blank Device = next phone that punches is bound.
+  Sites: ['Site', 'Lat', 'Lng', 'Metres'],
+  Codes: ['Date', 'Site', 'DayCode'],             // the number written on the board at each site that day
+  Attendance: ['Date', 'Code', 'Name', 'Site', 'Kind', 'Time', 'Lat', 'Lng', 'Accuracy', 'Metres', 'Flags', 'Selfie'],
 };
 const out = o => ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
-const ds = v => v instanceof Date ? Utilities.formatDate(v, TZ, 'yyyy-MM-dd') : String(v);
-const tel = v => String(v).replace(/\D/g, '').slice(-10);
+const ds = v => v instanceof Date ? Utilities.formatDate(v, TZ, 'yyyy-MM-dd') : String(v).trim();
+const tab = n => SpreadsheetApp.getActive().getSheetByName(n);
+function read(n) { // rows as objects by header name; _row is the sheet row
+  const v = tab(n).getDataRange().getValues(), h = v.shift();
+  return v.map((r, i) => Object.assign({ _row: i + 2, _col: k => h.indexOf(k) + 1 }, Object.fromEntries(h.map((k, j) => [k, r[j]]))));
+}
+const hash = s => Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s).map(b => ('0' + (b & 255).toString(16)).slice(-2)).join('');
+function metres(a, b, c, d) {
+  const r = x => x * Math.PI / 180, h = Math.sin(r(c - a) / 2) ** 2 + Math.cos(r(a)) * Math.cos(r(c)) * Math.sin(r(d - b) / 2) ** 2;
+  return Math.round(12742000 * Math.asin(Math.sqrt(h)));
+}
 
-function sh(name) { // returns a sheet, creating it with headers if missing
+function setup() {
   const ss = SpreadsheetApp.getActive();
-  let s = ss.getSheetByName(name);
-  if (!s) {
-    s = ss.insertSheet(name);
-    if (name === 'Attendance') { s.appendRow(HEAD); s.getRange('A:A').setNumberFormat('@'); s.getRange('H:I').setNumberFormat('@'); }
-    if (name === 'Roster') s.appendRow(['Code','Name','DCCB','District','Mobile','Role']);
-  }
-  return s;
-}
-const rows = n => { const v = sh(n).getDataRange().getValues(), h = v.shift(); return v.map(r => Object.fromEntries(h.map((k, i) => [k, r[i]]))); };
-
-function setup() { sh('Roster'); sh('Attendance'); }
-
-function authorize() { // run once from the editor to grant Sheets + Drive permissions
-  setup();
-  const id = P('SELFIE_FOLDER_ID');
-  if (!id) throw new Error('Add script property SELFIE_FOLDER_ID first.');
-  const f = DriveApp.getFolderById(id);
-  f.createFile('permission-test.txt', 'ok').setTrashed(true);
-  Logger.log('All OK. Folder: ' + f.getName() + ' | Staff rows: ' + (sh('Roster').getLastRow() - 1));
+  Object.keys(TABS).forEach(n => {
+    if (tab(n)) return;
+    const s = ss.insertSheet(n);
+    s.appendRow(TABS[n]);
+    s.getRange('A:A').setNumberFormat('@');
+    if (n === 'Attendance') s.getRange('F:F').setNumberFormat('@');
+    if (n === 'Codes') s.getRange('C:C').setNumberFormat('@');
+  });
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('FOLDER')) props.setProperty('FOLDER', Drive.Files.create({ name: 'Housed attendance selfies', mimeType: 'application/vnd.google-apps.folder' }).id);
 }
 
-function doGet() { // public staff list WITHOUT mobile numbers
-  try { return out(rows('Roster').map(r => ({ code: r.Code, name: r.Name, dccb: r.DCCB, district: r.District }))); }
-  catch (err) { return out({ err: 'Server error: ' + err.message }); }
-}
+function doGet() { return out({ ok: true }); }   // no staff list is ever served
 
 function doPost(e) {
-  try { return handle(e); } catch (err) { return out({ err: 'Server error: ' + err.message }); }
+  try { return handle(JSON.parse(e.postData.contents)); }
+  catch (err) { console.error(err); return out({ err: 'Server error. Try again.' }); }
 }
 
-function handle(e) {
-  const d = JSON.parse(e.postData.contents), now = new Date();
-  const day = Utilities.formatDate(now, TZ, 'yyyy-MM-dd'), time = Utilities.formatDate(now, TZ, 'HH:mm');
+function handle(d) {
+  const num = (v, max) => typeof v === 'number' && isFinite(v) && Math.abs(v) <= max;
+  if (!num(d.lat, 90) || !num(d.lng, 180)) return out({ err: 'Location is required.' });
+  if (typeof d.device !== 'string' || d.device.length < 32 || d.device.length > 100) return out({ err: 'Reload the page and try again.' });
+  if (typeof d.selfie !== 'string' || !d.selfie.startsWith('/9j/') || d.selfie.length > 2000000) return out({ err: 'Take the selfie again.' });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const now = new Date(), day = Utilities.formatDate(now, TZ, 'yyyy-MM-dd'), time = Utilities.formatDate(now, TZ, 'HH:mm');
+    const code = String(d.code || '').trim().toUpperCase(), roster = read('Roster');
+    const me = roster.find(r => code.length >= 8 && String(r.Code).trim().toUpperCase() === code && String(r.Active).trim().toLowerCase() === 'yes');
+    if (!me) return out({ err: 'Code not known.' });
+    const dev = hash(d.device);
+    if (me.Device && me.Device !== dev) return out({ err: 'This code is tied to another phone. Ask Shashi to reset it.' });
+    if (roster.some(r => r._row !== me._row && r.Device === dev)) return out({ err: 'This phone is already used by another person.' });
 
-  if (d.a === 'admin') {
-    if (!P('ADMIN_USER') || d.user !== P('ADMIN_USER') || d.pass !== P('ADMIN_PASS')) return out({ err: 'Wrong username or password.' });
-    return out({ rows: rows('Attendance').filter(r => ds(r.Date) === (d.date || day)), roster: rows('Roster').map(r => ({ code: r.Code, name: r.Name })) });
-  }
+    const mine = read('Attendance').filter(r => ds(r.Date) === day && String(r.Code) === String(me.Code));
+    if (mine.length >= 2) return out({ err: 'Already punched in and out today.' });
+    const kind = mine.length ? 'Out' : 'In';
 
-  const s = rows('Roster').find(r => String(r.Code).trim() === String(d.code).trim());
-  if (!s || tel(s.Mobile) !== tel(d.mobile)) return out({ err: 'Mobile number does not match the staff roster.' });
+    const near = read('Sites').filter(s => s.Lat !== '' && s.Lng !== '' && s.Metres !== '')
+      .map(s => ({ site: String(s.Site), m: metres(d.lat, d.lng, +s.Lat, +s.Lng), limit: +s.Metres }))
+      .sort((a, b) => a.m - b.m)[0];
+    const flags = [];
+    if (!near) flags.push('NO_SITE');
+    else {
+      if (near.m > near.limit) flags.push('FAR');
+      const want = read('Codes').find(c => ds(c.Date) === day && String(c.Site) === near.site);
+      if (!want || String(want.DayCode).trim() !== String(d.day || '').trim()) flags.push('DAYCODE');
+    }
+    if (!num(d.acc, 100000) || d.acc > 200) flags.push('WEAK_GPS');
 
-  const A = sh('Attendance'), all = A.getDataRange().getValues();
-  const idx = all.findIndex((r, i) => i && ds(r[0]) === day && String(r[1]) === String(d.code));
-  const today = idx > 0 ? { in: all[idx][7], out: all[idx][8] } : null;
-  if (d.a === 'verify') return out({ ok: true, name: s.Name, today });
-
-  if (d.a === 'punch') {
-    const lock = LockService.getScriptLock(); lock.waitLock(10000);
-    try {
-      if (!d.lat) return out({ err: 'GPS location is required.' });
-      if (idx > 0 && all[idx][8]) return out({ err: 'Already punched out today.' });
-      if (!P('SELFIE_FOLDER_ID')) return out({ err: 'Admin setup missing: SELFIE_FOLDER_ID.' });
-      const blob = Utilities.newBlob(Utilities.base64Decode(d.selfie), 'image/jpeg', d.code + '_' + day + '_' + time.replace(':', '') + '.jpg');
-      const url = DriveApp.getFolderById(P('SELFIE_FOLDER_ID')).createFile(blob).getUrl(); // stays private to the Drive owner
-      if (idx < 1) A.appendRow([day, s.Code, s.Name, s.DCCB, s.District, d.mode, d.place || '', time, '', d.lat, d.lng, '', '', url]);
-      else { A.getRange(idx + 1, 9).setValue(time); A.getRange(idx + 1, 12, 1, 2).setValues([[d.lat, d.lng]]); }
-      return out({ ok: true, type: idx < 1 ? 'In' : 'Out', time });
-    } finally { lock.releaseLock(); }
-  }
-  return out({ err: 'Unknown request.' });
+    const blob = Utilities.newBlob(Utilities.base64Decode(d.selfie), 'image/jpeg', day + '_' + time.replace(':', '') + '_' + me._row + '_' + kind + '.jpg');
+    const file = Drive.Files.create({ name: blob.getName(), parents: [PropertiesService.getScriptProperties().getProperty('FOLDER')] }, blob);
+    if (!me.Device) tab('Roster').getRange(me._row, me._col('Device')).setValue(dev);
+    tab('Attendance').appendRow([day, me.Code, me.Name, near ? near.site : '', kind, time, d.lat, d.lng, num(d.acc, 100000) ? Math.round(d.acc) : '', near ? near.m : '', flags.join(' '), 'https://drive.google.com/file/d/' + file.id + '/view']);
+    SpreadsheetApp.flush();
+    return out({ ok: true, type: kind, time: time, name: me.Name, flags: flags });
+  } finally { lock.releaseLock(); }
 }
