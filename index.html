@@ -7,7 +7,7 @@
 <p id="gps">Finding your location...</p>
 <p>Your photo and location are saved with each punch. Always use the same browser on your own phone.</p>
 <input id="code" placeholder="Your code" autocomplete="off" autocapitalize="characters" maxlength="8">
-<input id="day" placeholder="Number on today's board" inputmode="numeric" maxlength="6">
+<p id="who" hidden></p>
 <video id="vid" autoplay playsinline muted></video>
 <button id="go">Punch</button>
 <div id="msg" role="status"></div>
@@ -19,14 +19,20 @@ const keep=(k,v)=>{try{if(v!==undefined)localStorage.setItem(k,v);return localSt
 let device=keep('device');
 if(!device){device=Array.from(crypto.getRandomValues(new Uint8Array(24)),b=>b.toString(16).padStart(2,'0')).join('');keep('device',device)}
 $('code').value=keep('code')||'';
+function who(){
+  const name=keep('name'),known=!!(name&&keep('code'));
+  $('code').hidden=known;$('who').hidden=!known;
+  if(known){$('who').textContent='Punching as '+name+'. ';const a=document.createElement('a');a.href='#';a.textContent='Not you?';a.onclick=e=>{e.preventDefault();keep('name','');keep('code','');$('code').value='';who()};$('who').appendChild(a)}
+}
+who();
 if(!navigator.mediaDevices)say('Open this link in Chrome or Safari.');
 else navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}}).then(s=>{$('vid').srcObject=s}).catch(()=>say('Allow the camera, then reload.'));
 let fix=null,watch=null;
-const why=e=>e&&e.code===1?'Location is blocked. Allow it for this page, then reload.':e&&e.code===3?'Location is slow. Step near a window.':'Location is off. Turn it on, then press Punch again.';
+const why=e=>e&&e.code===1?'Location is blocked. Turn on the phone\'s Location, allow it for this page, then reload.':e&&e.code===3?'Location is slow. Step near a window.':'Location is off. Turn it on, then press Punch again.';
 function locate(){
   if(!navigator.geolocation)return $('gps').textContent='This browser has no location. Use Chrome or Safari.';
   if(watch!==null)navigator.geolocation.clearWatch(watch);
-  watch=navigator.geolocation.watchPosition(p=>{fix={p,at:Date.now()};$('gps').textContent='Location ready (within '+Math.round(p.coords.accuracy)+' m).'},e=>{fix=null;$('gps').textContent=why(e)},{enableHighAccuracy:true,timeout:20000,maximumAge:0});
+  watch=navigator.geolocation.watchPosition(p=>{fix={p,at:Date.now()};$('gps').textContent='Location ready (within '+Math.round(p.coords.accuracy)+' m).'},e=>{if(e.code===3&&fix)return;fix=null;$('gps').textContent=why(e)},{enableHighAccuracy:true,timeout:20000,maximumAge:0});
 }
 locate();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){fix=null;locate()}});
@@ -40,9 +46,9 @@ $('go').onclick=async()=>{
     const c=document.createElement('canvas');c.width=480;c.height=Math.round(480*v.videoHeight/v.videoWidth);
     c.getContext('2d').drawImage(v,0,0,c.width,c.height);
     say('Saving...');
-    const r=await fetch(API,{method:'POST',body:JSON.stringify({code:$('code').value,day:$('day').value,device,lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy,selfie:c.toDataURL('image/jpeg',0.7).split(',')[1]})}).then(x=>x.json());
-    if(r.err)say(r.err);
-    else{keep('code',$('code').value);say(r.name+': '+r.type+' saved at '+r.time+(r.flags.length?' (marked: '+r.flags.join(', ')+')':''))}
+    const r=await fetch(API,{method:'POST',body:JSON.stringify({code:$('code').value,device,lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy,selfie:c.toDataURL('image/jpeg',0.7).split(',')[1]})}).then(x=>x.json());
+    if(r.err){say(r.err);if(r.err==='Code not known.'){keep('name','');who()}}
+    else{keep('code',$('code').value);keep('name',r.name);who();say(r.name+': '+r.type+' saved at '+r.time+(r.flags.length?' (marked: '+r.flags.join(', ')+')':''))}
   }catch(e){if(e&&e.code){say(why(e));locate()}else say('Not saved. Check the internet and try again.')}
   $('go').disabled=false;
 };

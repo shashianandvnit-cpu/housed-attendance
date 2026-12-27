@@ -8,7 +8,6 @@ let tabs;
 function reset(){const t=(n,...r)=>{r.name=n;return sheet(r)};files=[];readsUnlocked=0;
  tabs={Roster:t('Roster',['Code','Name','Device','Active','Times','Weekend'],['ABCD2345','Test One','','Yes','09:30,12:00,15:00,18:30',''],['WXYZ6789','Test Two','','Yes','','']),
  Sites:t('Sites',['Site','Lat','Lng','Metres'],['Kharadi',18.55,73.95,150]),
- Codes:t('Codes',['Date','Site','DayCode'],['2026-12-28','Kharadi','4321']),
  Attendance:t('Attendance',['Date','Code','Name','Site','Kind','Time','Lat','Lng','Accuracy','Metres','Flags','Selfie'])}}
 const ctx={console,JSON,Math,Date:class extends Date{constructor(...a){a.length?super(...a):super(NOW.getTime())}},
  SpreadsheetApp:{getActive:()=>({getSheetByName:n=>tabs[n]||null,insertSheet:n=>{const r=[];r.name=n;return tabs[n]=sheet(r)}}),flush(){}},
@@ -22,7 +21,7 @@ const ctx={console,JSON,Math,Date:class extends Date{constructor(...a){a.length?
 vm.createContext(ctx);vm.runInContext(fs.readFileSync('Code.gs','utf8'),ctx);
 const jpg=Buffer.from([0xff,0xd8,0xff,0xe0,1,2,3]).toString('base64');
 const T='t'.repeat(32);
-const punch=o=>ctx.doPost({postData:{contents:JSON.stringify(Object.assign({code:'ABCD2345',device:T,day:'4321',lat:18.55,lng:73.95,acc:10,selfie:jpg},o))}});
+const punch=o=>ctx.doPost({postData:{contents:JSON.stringify(Object.assign({code:'ABCD2345',device:T,lat:18.55,lng:73.95,acc:10,selfie:jpg},o))}});
 const att=()=>tabs.Attendance.rows.slice(1);
 const tests={
  'a punch near a time takes that slot':()=>{const r=punch();assert.equal(r.ok,true,r.err);assert.equal(r.type,'09:30 slot');assert.equal(att()[0][4],'09:30 slot');assert.equal(att()[0][5],'09:30');assert.equal(att()[0][10],'')},
@@ -37,7 +36,7 @@ const tests={
  'first phone is bound, another phone refused':()=>{punch();assert.ok(tabs.Roster.rows[1][2]);assert.notEqual(tabs.Roster.rows[1][2],T);assert.ok(punch({device:'z'.repeat(32)}).err);assert.equal(att().length,1)},
  'one phone cannot serve two people':()=>{punch();assert.ok(punch({code:'WXYZ6789'}).err)},
  'far from every site is recorded and flagged':()=>{assert.equal(punch({lat:18.60}).ok,true);assert.match(att()[0][10],/FAR/);assert.ok(att()[0][9]>5000)},
- 'wrong day code is recorded and flagged':()=>{assert.equal(punch({day:'0000'}).ok,true);assert.match(att()[0][10],/DAYCODE/)},
+ 'no board number: not asked, not flagged':()=>{const r=punch();assert.equal(r.ok,true,r.err);assert.equal(r.flags.length,0)},
  'no site coordinates is flagged, not guessed':()=>{tabs.Sites.rows[1][1]='';punch();assert.match(att()[0][10],/NO_SITE/);assert.equal(att()[0][9],'')},
  'bad input refused':()=>{for(const o of [{lat:'=1+1'},{lat:null},{lng:999},{selfie:''},{selfie:Buffer.from('hello').toString('base64')},{selfie:'A'.repeat(3e6)},{device:'short'}]){assert.ok(punch(o).err,JSON.stringify(o).slice(0,40))}assert.equal(att().length,0)},
  'attendance is read only inside the lock':()=>{punch();assert.equal(readsUnlocked,0)},

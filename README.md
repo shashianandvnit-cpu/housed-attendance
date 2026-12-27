@@ -4,4 +4,6 @@ Phone page (GitHub Pages) and Google Apps Script backend bound to a Sheet. Adapt
 
 Test: `node test.js`
 
-Limits: a phone with faked GPS or a hand-made request can still cheat. The photo is for a person to look at.
+A code is typed once and the phone keeps it. A nightly job (kept outside this repo) compares each photo with the person's approved first photo.
+
+Limits: a phone with faked GPS or a hand-made request can still cheat.

@@ -1,12 +1,11 @@
 // Housed attendance. Apps Script bound to a Google Sheet. Adapted from vangavamshi8500/field-attendance-gps-selfie (MIT).
 // Run setup() once from the editor, fill Roster and Sites, then Deploy > Web app (Execute as: Me, Who has access: Anyone).
-// A problem with place or day code is recorded and flagged, never refused. Nothing here decides pay.
+// A problem with place is recorded and flagged, never refused. Nothing here decides pay.
 const TZ = 'Asia/Kolkata';
 const TABS = {
   Roster: ['Code', 'Name', 'Device', 'Active', 'Times', 'Weekend'],  // Times like 09:00,15:00. Weekend blank = same as Times.
      // Code: 8 random characters given to one person. Blank Device = next phone that punches is bound.
   Sites: ['Site', 'Lat', 'Lng', 'Metres'],
-  Codes: ['Date', 'Site', 'DayCode'],             // the number written on the board at each site that day
   Attendance: ['Date', 'Code', 'Name', 'Site', 'Kind', 'Time', 'Lat', 'Lng', 'Accuracy', 'Metres', 'Flags', 'Selfie'],
 };
 const out = o => ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
@@ -40,7 +39,6 @@ function setup() {
     if (n === 'Attendance') s.getRange('B:B').setNumberFormat('@');
     if (n === 'Attendance') s.getRange('F:F').setNumberFormat('@');
     if (n === 'Roster') s.getRange('E:F').setNumberFormat('@');
-    if (n === 'Codes') s.getRange('C:C').setNumberFormat('@');
   });
   const props = PropertiesService.getScriptProperties();
   if (!props.getProperty('FOLDER')) props.setProperty('FOLDER', Drive.Files.create({ name: 'Housed attendance selfies', mimeType: 'application/vnd.google-apps.folder' }).id);
@@ -79,8 +77,8 @@ function handle(d) {
     const slot = times.filter(t => gap(t) <= 30).sort((a, b) => gap(a) - gap(b))[0];
     const kind = slot ? slot + ' slot' : 'Extra';
     // A lost reply or a second tap returns the row already saved.
-    // A slot saved with FAR or DAYCODE can be done again after 2 minutes.
-    const clean = r => !/FAR|DAYCODE/.test(String(r.Flags));
+    // A slot saved with FAR can be done again after 2 minutes.
+    const clean = r => !/FAR/.test(String(r.Flags));
     const same = mine.filter(r => String(r.Kind) === kind && (mins(time) - mins(r.Time) < (slot ? 2 : 10) || (slot && clean(r))))[0];
     if (same) return out({ ok: true, type: kind, time: String(same.Time), name: me.Name, flags: String(same.Flags || '').split(' ').filter(String) });
     if (!same && mine.length >= 12) return out({ err: 'Too many punches today.' });
@@ -92,11 +90,7 @@ function handle(d) {
     const flags = [];
     if (!slot && times.length) flags.push('OFFTIME');
     if (!near) flags.push('NO_SITE');
-    else {
-      if (near.m > near.limit) flags.push('FAR');
-      const want = read('Codes').find(c => ds(c.Date) === day && String(c.Site) === near.site);
-      if (!want || String(want.DayCode).trim() !== String(d.day || '').trim()) flags.push('DAYCODE');
-    }
+    else if (near.m > near.limit) flags.push('FAR');
     if (!num(d.acc, 100000) || d.acc > 200) flags.push('WEAK_GPS');
 
     const blob = Utilities.newBlob(Utilities.base64Decode(d.selfie), 'image/jpeg', day + '_' + time.replace(':', '') + '_' + me._row + '_' + kind + '.jpg');
