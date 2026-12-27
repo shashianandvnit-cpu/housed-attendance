@@ -3,7 +3,8 @@
 // A problem with place or day code is recorded and flagged, never refused. Nothing here decides pay.
 const TZ = 'Asia/Kolkata';
 const TABS = {
-  Roster: ['Code', 'Name', 'Device', 'Active'],   // Code: 8 random characters given to one person. Blank Device = next phone that punches is bound.
+  Roster: ['Code', 'Name', 'Device', 'Active', 'Times', 'Weekend'],  // Times like 09:00,15:00. Weekend blank = same as Times.
+     // Code: 8 random characters given to one person. Blank Device = next phone that punches is bound.
   Sites: ['Site', 'Lat', 'Lng', 'Metres'],
   Codes: ['Date', 'Site', 'DayCode'],             // the number written on the board at each site that day
   Attendance: ['Date', 'Code', 'Name', 'Site', 'Kind', 'Time', 'Lat', 'Lng', 'Accuracy', 'Metres', 'Flags', 'Selfie'],
@@ -24,12 +25,21 @@ function metres(a, b, c, d) {
 function setup() {
   const ss = SpreadsheetApp.getActive();
   Object.keys(TABS).forEach(n => {
-    if (tab(n)) return;
+    if (tab(n)) {
+      // A tab made by an older version gets the new columns.
+      if (n === 'Roster') {
+        const head = tab(n).getDataRange().getValues()[0];
+        TABS[n].slice(head.length).forEach((h, i) => tab(n).getRange(1, head.length + i + 1).setValue(h));
+        tab(n).getRange('E:F').setNumberFormat('@');
+      }
+      return;
+    }
     const s = ss.insertSheet(n);
     s.appendRow(TABS[n]);
     s.getRange('A:A').setNumberFormat('@');
     if (n === 'Attendance') s.getRange('B:B').setNumberFormat('@');
     if (n === 'Attendance') s.getRange('F:F').setNumberFormat('@');
+    if (n === 'Roster') s.getRange('E:F').setNumberFormat('@');
     if (n === 'Codes') s.getRange('C:C').setNumberFormat('@');
   });
   const props = PropertiesService.getScriptProperties();
@@ -60,18 +70,27 @@ function handle(d) {
     if (roster.some(r => r._row !== me._row && r.Device === dev)) return out({ err: 'This phone is already used by another person.' });
 
     const mine = read('Attendance').filter(r => ds(r.Date) === day && String(r.Code) === String(me.Code));
-    // A lost reply or a second tap must not become the Out punch.
-    if (mine.length === 1) {
-      const t = v => { const s = v instanceof Date ? Utilities.formatDate(v, TZ, 'HH:mm') : String(v); return +s.slice(0, 2) * 60 + +s.slice(3, 5); };
-      if (t(time) - t(mine[0].Time) < 10) return out({ ok: true, type: 'In', time: String(mine[0].Time), name: me.Name, flags: String(mine[0].Flags || '').split(' ').filter(String) });
-    }
-    if (mine.length >= 2) return out({ err: 'Already punched in and out today.' });
-    const kind = mine.length ? 'Out' : 'In';
+    // A punch belongs to the person's nearest set time within 30 minutes. Anything else is kept as Extra.
+    const mins = v => { const s = v instanceof Date ? Utilities.formatDate(v, TZ, 'HH:mm') : String(v).trim(); const m = s.match(/^(\d{1,2}):(\d{2})$/); return m ? +m[1] * 60 + +m[2] : NaN; };
+    const weekend = new Date(day + 'T00:00:00Z').getUTCDay() % 6 === 0;
+    const cell = (weekend && me.Weekend) || me.Times || '';
+    const times = (cell instanceof Date ? Utilities.formatDate(cell, TZ, 'HH:mm') : String(cell)).split(/[,;]/).map(t => t.trim()).filter(t => !isNaN(mins(t)));
+    const gap = t => Math.abs(mins(time) - mins(t));
+    const slot = times.filter(t => gap(t) <= 30).sort((a, b) => gap(a) - gap(b))[0];
+    const kind = slot ? slot + ' slot' : 'Extra';
+    // A lost reply or a second tap returns the row already saved.
+    // A slot saved with FAR or DAYCODE can be done again after 2 minutes.
+    const clean = r => !/FAR|DAYCODE/.test(String(r.Flags));
+    const same = mine.filter(r => String(r.Kind) === kind && (mins(time) - mins(r.Time) < (slot ? 2 : 10) || (slot && clean(r))))[0];
+    if (same) return out({ ok: true, type: kind, time: String(same.Time), name: me.Name, flags: String(same.Flags || '').split(' ').filter(String) });
+    if (!same && mine.length >= 12) return out({ err: 'Too many punches today.' });
+    if (!slot && mine.filter(r => String(r.Kind) === 'Extra').length >= 8) return out({ err: 'Too many extra punches today.' });
 
     const near = read('Sites').filter(s => [s.Lat, s.Lng, s.Metres].every(v => v !== '' && isFinite(+v)))
       .map(s => ({ site: String(s.Site), m: metres(d.lat, d.lng, +s.Lat, +s.Lng), limit: +s.Metres }))
       .sort((a, b) => a.m - b.m)[0];
     const flags = [];
+    if (!slot && times.length) flags.push('OFFTIME');
     if (!near) flags.push('NO_SITE');
     else {
       if (near.m > near.limit) flags.push('FAR');
