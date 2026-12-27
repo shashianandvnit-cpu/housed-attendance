@@ -3,6 +3,8 @@
 <title>Attendance</title>
 <style>body{font:18px system-ui;margin:0 auto;max-width:420px;padding:16px}input,button{font:inherit;width:100%;box-sizing:border-box;padding:12px;margin:6px 0}video{width:100%;background:#000;border-radius:8px;transform:scaleX(-1)}#msg{font-weight:600;min-height:2em}</style>
 <h2>Attendance</h2>
+<p><b>Before you start: turn your phone's Location on.</b></p>
+<p id="gps">Finding your location...</p>
 <p>Your photo and location are saved with each punch. Always use the same browser on your own phone.</p>
 <input id="code" placeholder="Your code" autocomplete="off" autocapitalize="characters" maxlength="8">
 <input id="day" placeholder="Number on today's board" inputmode="numeric" maxlength="6">
@@ -19,20 +21,29 @@ if(!device){device=Array.from(crypto.getRandomValues(new Uint8Array(24)),b=>b.to
 $('code').value=keep('code')||'';
 if(!navigator.mediaDevices)say('Open this link in Chrome or Safari.');
 else navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}}).then(s=>{$('vid').srcObject=s}).catch(()=>say('Allow the camera, then reload.'));
+let fix=null,watch=null;
+const why=e=>e&&e.code===1?'Location is blocked. Allow it for this page, then reload.':e&&e.code===3?'Location is slow. Step near a window.':'Location is off. Turn it on, then press Punch again.';
+function locate(){
+  if(!navigator.geolocation)return $('gps').textContent='This browser has no location. Use Chrome or Safari.';
+  if(watch!==null)navigator.geolocation.clearWatch(watch);
+  watch=navigator.geolocation.watchPosition(p=>{fix={p,at:Date.now()};$('gps').textContent='Location ready (within '+Math.round(p.coords.accuracy)+' m).'},e=>{fix=null;$('gps').textContent=why(e)},{enableHighAccuracy:true,timeout:20000,maximumAge:0});
+}
+locate();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){fix=null;locate()}});
 $('go').onclick=async()=>{
   const v=$('vid');
   if(!v.videoWidth)return say('Camera not ready. Allow the camera, then reload.');
   if(!keep('device'))return say('This browser cannot remember your phone. Open the link in Chrome or Safari, not a private tab.');
   $('go').disabled=true;say('Getting location...');
   try{
-    const p=await new Promise((ok,no)=>navigator.geolocation.getCurrentPosition(ok,no,{enableHighAccuracy:true,timeout:20000,maximumAge:0}));
+    const p=fix&&Date.now()-fix.at<30000?fix.p:await new Promise((ok,no)=>navigator.geolocation.getCurrentPosition(ok,no,{enableHighAccuracy:true,timeout:20000,maximumAge:0}));
     const c=document.createElement('canvas');c.width=480;c.height=Math.round(480*v.videoHeight/v.videoWidth);
     c.getContext('2d').drawImage(v,0,0,c.width,c.height);
     say('Saving...');
     const r=await fetch(API,{method:'POST',body:JSON.stringify({code:$('code').value,day:$('day').value,device,lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy,selfie:c.toDataURL('image/jpeg',0.7).split(',')[1]})}).then(x=>x.json());
     if(r.err)say(r.err);
     else{keep('code',$('code').value);say(r.name+': '+r.type+' saved at '+r.time+(r.flags.length?' (marked: '+r.flags.join(', ')+')':''))}
-  }catch(e){say(e&&e.code===3?'Location is slow. Step near a window and try again.':e&&e.code?'Allow location, then try again.':'Not saved. Check the internet and try again.')}
+  }catch(e){if(e&&e.code){say(why(e));locate()}else say('Not saved. Check the internet and try again.')}
   $('go').disabled=false;
 };
 </script>
