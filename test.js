@@ -25,7 +25,7 @@ const T='t'.repeat(32);
 const punch=o=>ctx.doPost({postData:{contents:JSON.stringify(Object.assign({code:'ABCD2345',device:T,day:'4321',lat:18.55,lng:73.95,acc:10,selfie:jpg},o))}});
 const att=()=>tabs.Attendance.rows.slice(1);
 const tests={
- 'in then out, server time, no flags':()=>{let r=punch();assert.equal(r.ok,true,r.err);assert.equal(r.type,'In');assert.equal(att()[0][5],'09:30');assert.equal(att()[0][10],'');assert.equal(punch().type,'Out');assert.ok(punch().err);assert.equal(att().length,2)},
+ 'in then out, server time, no flags':()=>{let r=punch();assert.equal(r.ok,true,r.err);assert.equal(r.type,'In');assert.equal(att()[0][5],'09:30');assert.equal(att()[0][10],'');NOW=new Date('2026-12-28T13:00:00Z');assert.equal(punch().type,'Out');assert.ok(punch().err);assert.equal(att().length,2)},
  'unknown code refused':()=>{assert.ok(punch({code:'NOPE0000'}).err);assert.equal(att().length,0);assert.equal(files.length,0)},
  'inactive refused':()=>{tabs.Roster.rows[1][3]='No';assert.ok(punch().err)},
  'first phone is bound, another phone refused':()=>{punch();assert.ok(tabs.Roster.rows[1][2]);assert.notEqual(tabs.Roster.rows[1][2],T);assert.ok(punch({device:'z'.repeat(32)}).err);assert.equal(att().length,1)},
@@ -37,5 +37,8 @@ const tests={
  'attendance is read only inside the lock':()=>{punch();assert.equal(readsUnlocked,0)},
  'no public roster':()=>{const r=ctx.doGet();assert.ok(!JSON.stringify(r).includes('Test One'))},
 };
-let bad=0;for(const[n,f]of Object.entries(tests)){reset();try{f();console.log('ok  ',n)}catch(e){bad++;console.log('FAIL',n,'-',String(e.message).split('\n')[0].slice(0,100))}}
+tests['retry within 10 minutes of In is not an Out']=()=>{punch();NOW=new Date('2026-12-28T04:09:00Z');const r=punch();assert.equal(r.type,'In');assert.equal(r.time,'09:30');assert.equal(att().length,1)};
+tests['unreadable site coordinates are flagged NO_SITE']=()=>{tabs.Sites.rows[1][1]='18.55, 73.95';punch();assert.match(att()[0][10],/NO_SITE/)};
+tests['code column is made text']=()=>{const f=[];tabs={};ctx.SpreadsheetApp.getActive=(g=>()=>Object.assign(g(),{insertSheet:n=>{const r=[];r.name=n;const sh=sheet(r);sh.getRange=a=>({setNumberFormat:()=>f.push(n+'!'+a)});return tabs[n]=sh}}))(ctx.SpreadsheetApp.getActive);ctx.setup();assert.ok(f.includes('Attendance!B:B'),f.join());assert.ok(f.includes('Roster!A:A'))};
+let bad=0;for(const[n,f]of Object.entries(tests)){NOW=new Date('2026-12-28T04:00:00Z');reset();try{f();console.log('ok  ',n)}catch(e){bad++;console.log('FAIL',n,'-',String(e.message).split('\n')[0].slice(0,100))}}
 console.log(bad+' failed of '+Object.keys(tests).length);process.exit(bad?1:0);

@@ -28,6 +28,7 @@ function setup() {
     const s = ss.insertSheet(n);
     s.appendRow(TABS[n]);
     s.getRange('A:A').setNumberFormat('@');
+    if (n === 'Attendance') s.getRange('B:B').setNumberFormat('@');
     if (n === 'Attendance') s.getRange('F:F').setNumberFormat('@');
     if (n === 'Codes') s.getRange('C:C').setNumberFormat('@');
   });
@@ -59,10 +60,15 @@ function handle(d) {
     if (roster.some(r => r._row !== me._row && r.Device === dev)) return out({ err: 'This phone is already used by another person.' });
 
     const mine = read('Attendance').filter(r => ds(r.Date) === day && String(r.Code) === String(me.Code));
+    // A lost reply or a second tap must not become the Out punch.
+    if (mine.length === 1) {
+      const t = v => { const s = v instanceof Date ? Utilities.formatDate(v, TZ, 'HH:mm') : String(v); return +s.slice(0, 2) * 60 + +s.slice(3, 5); };
+      if (t(time) - t(mine[0].Time) < 10) return out({ ok: true, type: 'In', time: String(mine[0].Time), name: me.Name, flags: String(mine[0].Flags || '').split(' ').filter(String) });
+    }
     if (mine.length >= 2) return out({ err: 'Already punched in and out today.' });
     const kind = mine.length ? 'Out' : 'In';
 
-    const near = read('Sites').filter(s => s.Lat !== '' && s.Lng !== '' && s.Metres !== '')
+    const near = read('Sites').filter(s => [s.Lat, s.Lng, s.Metres].every(v => v !== '' && isFinite(+v)))
       .map(s => ({ site: String(s.Site), m: metres(d.lat, d.lng, +s.Lat, +s.Lng), limit: +s.Metres }))
       .sort((a, b) => a.m - b.m)[0];
     const flags = [];
